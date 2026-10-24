@@ -109,4 +109,4 @@ Python · PyTorch · torchvision (ResNet-50, EfficientNet-B0) · TorchScript · 
 
 ---
 
-*Built for the Machine Learning II course in my master's program at the University of Chicago. The starter scripts were provided by the course and extended with my own architecture, training schedule and distillation experiments.*
+*Built as part of my master's program at the University of Chicago. The starter scripts were provided by the course and extended with my own architecture, training schedule and distillation experiments.*
