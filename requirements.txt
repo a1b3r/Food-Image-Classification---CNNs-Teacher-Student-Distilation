@@ -1,0 +1,5 @@
+# Tested with torch 2.11.0 + torchvision 0.26.0 (CUDA 12.8) on an RTX 5060 Laptop GPU
+torch>=2.0
+torchvision>=0.15
+numpy
+pandas

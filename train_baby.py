@@ -1,34 +1,24 @@
 """
 =============================================================================
-ML2 Homework 2 — train_baby.py
+train_baby.py: student CNN trained from scratch (supervised baseline)
 =============================================================================
 
-Simplest starting point. Trains a small CNN from scratch on the 399 labeled
-images for 20 epochs and saves a submittable model.pt.
+Trains the compact student CNN (SmallCNN, < 500K parameters) on the 399
+labeled images with plain cross-entropy, and saves a TorchScript model.pt.
 
-This baseline is intentionally weak (~95K params). You should:
-  1. Run it as-is to confirm everything works end-to-end and submit it.
-  2. Make the network bigger (up to 500K params).
-  3. Add regularization (more dropout, weight decay, augmentation).
-  4. Use the 798 unlabeled images via knowledge distillation
-     (run train_teacher.py first, then distill.py).
+This is the supervised baseline. distill.py imports SmallCNN and
+Preprocess from this file, so the architecture defined here is also the
+one that gets distilled.
 
-You are given:
-  - train/        : 399 labeled 256x256 RGB JPEGs + labels.csv
-  - unlabeled/    : 798 unlabeled images (use these with a teacher)
+Data (not included in the repo):
+  - data/train/      : 399 labeled 256x256 RGB JPEGs + labels.csv (7 classes)
+  - data/unlabeled/  : 798 unlabeled images (used by the teacher / distill.py)
 
-THE CONTRACT (very important):
-  - The leaderboard server calls your model with x of shape
-    (B, 3, 256, 256), float32 in [0, 1].
-  - Your model must return (B, 7) float logits.
-  - Preprocessing (resize, normalize) MUST be inside your submitted module.
-  - Total parameters must be <= 500,000.
-
-Allowed layers: Conv2d, BatchNorm*, LayerNorm, Dropout*, MaxPool*, AvgPool*,
-any activation, Linear, Flatten.
-
-Pretrained models may be used ONLY as teachers during training
-(see train_teacher.py). Your submitted model must be your own architecture.
+Deployment contract:
+  - The model is called with x of shape (B, 3, 256, 256), float32 in [0, 1].
+  - It must return (B, 7) float logits.
+  - Preprocessing (resize, normalize) lives inside the saved module.
+  - Total parameters must be < 500,000.
 =============================================================================
 """
 from pathlib import Path
@@ -40,7 +30,7 @@ import torch.nn.functional as F
 import torchvision
 from torch.utils.data import Dataset, DataLoader, random_split
 
-DATA_ROOT = Path(__file__).parent / "train"
+DATA_ROOT = Path(__file__).parent / "data" / "train"
 NUM_CLASSES = 7
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
@@ -96,19 +86,17 @@ class Preprocess(nn.Module):
 
 
 # =============================================================================
-# A tiny baseline CNN — ~95K params. Lots of room to grow under the 500K cap.
+# Student CNN: 442,567 params with the 128x128 preprocess size (cap: 500K)
 # =============================================================================
 class SmallCNN(nn.Module):
     def __init__(self, num_classes: int = NUM_CLASSES):
         super().__init__()
-        # TODO: Try wider channels, deeper stacks, more dropout, weight
-        # decay, etc. The param cap is 500,000.
         self.features = nn.Sequential(
             nn.Conv2d(3, 64, 3, padding=2), nn.BatchNorm2d(64), nn.ReLU(inplace=True),
             nn.Conv2d(64, 64, 3, padding=2), nn.BatchNorm2d(64), nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),                                           # 32x32
+            nn.MaxPool2d(2),                                           # 132x132 -> 66x66
             nn.Conv2d(64, 128, 3, padding=2), nn.BatchNorm2d(128), nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),                                           # 16x16
+            nn.MaxPool2d(2),                                           # 68x68 -> 34x34
             nn.Conv2d(128, 256, 3, padding=2), nn.BatchNorm2d(256), nn.ReLU(inplace=True),
             nn.AdaptiveAvgPool2d(1),                                   # 1x1
         )
@@ -164,7 +152,7 @@ def count_params(model: nn.Module) -> int:
 def log_run(data: dict) -> None:
     import csv
     import datetime
-    log_path = Path(__file__).parent.parent / "runs_log.csv"
+    log_path = Path(__file__).parent / "results" / "runs_log.csv"
     FIELDS = [
         "timestamp", "script", "val_acc", "n_params",
         "backbone", "image_size",
@@ -176,6 +164,7 @@ def log_run(data: dict) -> None:
     row = {f: "" for f in FIELDS}
     row["timestamp"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     row.update(data)
+    log_path.parent.mkdir(exist_ok=True)
     write_header = not log_path.exists() or log_path.stat().st_size == 0
     try:
         with log_path.open("a", newline="") as f:
@@ -225,10 +214,13 @@ def main():
     opt = torch.optim.Adam(model.parameters(), lr=LR)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=EPOCHS, eta_min=LR_MIN)
     best_val_acc, val_acc = 0.0, 0.0
+    best_state = None
     for epoch in range(1, EPOCHS + 1):
         train_loss, train_acc = train_one_epoch(model, train_loader, opt, device)
         val_acc = evaluate(model, val_loader, device)
-        best_val_acc = max(best_val_acc, val_acc)
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         scheduler.step()
         print(f"Epoch {epoch:2d}  train_loss={train_loss:.3f}  "
               f"train_acc={train_acc:.3f}  val_acc={val_acc:.3f}  "
@@ -250,7 +242,11 @@ def main():
         "weight_decay": opt.param_groups[0].get("weight_decay", 0),
     })
 
-    # Save — move to cpu + eval mode for the server.
+    # Restore the best-on-val checkpoint so the saved model matches the logged val_acc.
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    # Save — move to cpu + eval mode for deployment.
     model_cpu = model.cpu().eval()
     # Sanity check: the saved model must forward correctly on the server-shaped input.
     with torch.inference_mode():
@@ -258,11 +254,11 @@ def main():
         out = model_cpu(dummy)
         assert out.shape == (2, 7), f"Output shape mismatch: {tuple(out.shape)}"
 
-    # TorchScript before saving so the server can load without your class
-    # definitions on its import path.
+    # TorchScript before saving so the model can be loaded without these
+    # class definitions on the import path.
     scripted = torch.jit.script(model_cpu)
     torch.jit.save(scripted, "model.pt")
-    print("Saved model.pt — upload this to the leaderboard.")
+    print(f"Best val_acc={best_val_acc:.4f} - saved model.pt")
 
 
 if __name__ == "__main__":

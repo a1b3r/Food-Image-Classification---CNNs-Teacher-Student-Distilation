@@ -1,0 +1,18 @@
+# Course-provided images (not redistributed)
+data/
+
+# Generated artifacts
+*.pt
+*.pth
+teacher_soft_labels.npy
+teacher_filenames.txt
+results/runs_log_*.csv
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+.idea/
+.vscode/
+.DS_Store

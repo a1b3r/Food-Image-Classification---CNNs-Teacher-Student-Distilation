@@ -1,6 +1,6 @@
 """
 =============================================================================
-ML2 Homework 2 — distill.py
+distill.py: teacher -> student knowledge distillation
 =============================================================================
 
 Knowledge distillation training. Trains the SmallCNN defined in
@@ -18,15 +18,13 @@ Prerequisites
    you want distilled — distill.py imports SmallCNN and Preprocess from
    there, so any change you make in train_baby.py flows through.
 
-Output: model.pt (TorchScript) — upload this to the leaderboard.
+Output: model.pt (TorchScript), the deployable student model.
 
-Hyperparameters worth sweeping
-------------------------------
-- T     : distillation temperature. Default 4. Try 2, 4, 6, 8.
-- ALPHA : weight on the KD loss. Default 0.7. Lower if your teacher is
-          weak; higher if your labeled set is too small to learn from.
-- EPOCHS: 50 by default; with the cosine LR schedule, going much higher
-          rarely helps once val plateaus.
+Best configuration (val_acc = 0.6835, see results/runs_log.csv)
+----------------------------------------------------------------
+- T = 2, ALPHA = 0.6 (sweeps: T in {1, 2, 3, 4, 6, 8}, ALPHA in {0.5, 0.6, 0.7, 0.75})
+- 80 epochs, Adam lr=1e-3 with cosine annealing, weight_decay=1e-4
+- Student input resized to 128x128
 =============================================================================
 """
 from pathlib import Path
@@ -40,8 +38,8 @@ from torch.utils.data import DataLoader, Dataset, random_split
 
 from train_baby import ImageDataset, Preprocess, SmallCNN, count_params
 
-TRAIN_ROOT = Path(__file__).parent / "train"
-UNLABELED_ROOT = Path(__file__).parent / "unlabeled"
+TRAIN_ROOT = Path(__file__).parent / "data" / "train"
+UNLABELED_ROOT = Path(__file__).parent / "data" / "unlabeled"
 SOFT_LABELS = Path(__file__).parent / "teacher_soft_labels.npy"
 FILENAMES = Path(__file__).parent / "teacher_filenames.txt"
 NUM_CLASSES = 7
@@ -111,7 +109,7 @@ def evaluate(model, loader, device):
 def log_run(data: dict) -> None:
     import csv
     import datetime
-    log_path = Path(__file__).parent.parent / "runs_log.csv"
+    log_path = Path(__file__).parent / "results" / "runs_log.csv"
     FIELDS = [
         "timestamp", "script", "val_acc", "n_params",
         "backbone", "image_size",
@@ -123,6 +121,7 @@ def log_run(data: dict) -> None:
     row = {f: "" for f in FIELDS}
     row["timestamp"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     row.update(data)
+    log_path.parent.mkdir(exist_ok=True)
     write_header = not log_path.exists() or log_path.stat().st_size == 0
     try:
         with log_path.open("a", newline="") as f:
@@ -222,10 +221,10 @@ def main():
         "weight_decay": opt.param_groups[0].get("weight_decay", 0),
     })
 
-    # TorchScript before saving so the server can load without train_baby
-    # classes on its import path.
+    # TorchScript before saving so the model can be loaded without the
+    # train_baby classes on the import path.
     torch.jit.save(torch.jit.script(student.cpu().eval()), "model.pt")
-    print("Saved distilled model.pt — upload this to the leaderboard.")
+    print("Saved distilled model.pt")
 
 
 if __name__ == "__main__":
